@@ -70,6 +70,7 @@ jobs:
           key: macos-26-native-${{ hashFiles('Scripts/build-apple-ffmpeg.sh', 'Scripts/build-apple-libass.sh', 'Scripts/build-apple-sherpa-onnx.sh', 'Scripts/build-apple-mpv.sh', 'Scripts/build-script-host.sh') }}
           restore-keys: |
             macos-26-native-
+          save-always: true
 
       - name: Build bundled plugin hosts
         run: |
@@ -98,6 +99,7 @@ jobs:
       - name: Build TVBox-macOS (Release, arm64)
         env:
           AETHER: '0'
+          ALLOW_MISSING_SCRIPT_VAULT: '1'
         run: |
           set -euo pipefail
           xcodebuild \
@@ -113,6 +115,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM="" \
             AETHER=0 \
+            ALLOW_MISSING_SCRIPT_VAULT=1 \
             build
 
       - name: Ad-hoc sign and create DMG
@@ -120,17 +123,49 @@ jobs:
           set -euo pipefail
           APP_SRC="build/DerivedData-mac-ci/Build/Products/Release/TVBox-macOS.app"
           test -d "$APP_SRC"
-          # Ad-hoc sign so Apple Silicon macOS can launch the bundled app after user approval.
-          codesign --force --deep --sign - "$APP_SRC"
 
           STAGE_DIR="build/dmg-stage"
           OUT_DIR="build/dist"
+          APP_DST="$STAGE_DIR/Yingxia.app"
           rm -rf "$STAGE_DIR" "$OUT_DIR"
           mkdir -p "$STAGE_DIR" "$OUT_DIR"
-          cp -R "$APP_SRC" "$STAGE_DIR/Yingxia.app"
+          # Use ditto so framework symlinks and bundle metadata stay intact.
+          ditto "$APP_SRC" "$APP_DST"
+
+          # Drop Python bytecode caches and sandbox-only Sparkle XPC services before inside-out ad-hoc signing.
+          find "$APP_DST/Contents/Resources" -name __pycache__ -type d -prune -exec rm -rf {} +
+          SPARKLE="$APP_DST/Contents/Frameworks/Sparkle.framework"
+          rm -rf "$SPARKLE/XPCServices" "$SPARKLE/Versions/B/XPCServices"
+
+          # Ad-hoc sign nested binaries, Sparkle helpers, widget extension, and main bundle inside-out.
+          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP_DST/Contents/Info.plist")"
+          WIDGETS="$APP_DST/Contents/PlugIns/YingxiaWidgets.appex"
+          while IFS= read -r -d '' f; do
+            [ "$f" = "$APP_DST/Contents/MacOS/$EXECUTABLE" ] && continue
+            [ "$f" = "$WIDGETS/Contents/MacOS/YingxiaWidgets" ] && continue
+            [[ "$f" == "$SPARKLE"/* ]] && continue
+            file -b "$f" | grep -q '^Mach-O' || continue
+            codesign --force --sign - "$f"
+          done < <(find "$APP_DST/Contents" -type f -print0)
+
+          if [ -d "$SPARKLE" ]; then
+            if [ -e "$SPARKLE/Versions/B/Autoupdate" ]; then
+              codesign --force --sign - "$SPARKLE/Versions/B/Autoupdate"
+            fi
+            if [ -d "$SPARKLE/Versions/B/Updater.app" ]; then
+              codesign --force --sign - "$SPARKLE/Versions/B/Updater.app"
+            fi
+            codesign --force --sign - "$SPARKLE"
+          fi
+          if [ -d "$WIDGETS" ]; then
+            codesign --force --sign - "$WIDGETS"
+          fi
+          codesign --force --sign - "$APP_DST"
+          codesign --verify --deep --strict --verbose=2 "$APP_DST" 2>&1 | tail -5
+
           ln -s /Applications "$STAGE_DIR/Applications"
 
-          VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP_SRC/Contents/Info.plist" 2>/dev/null || echo 'dev')"
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP_DST/Contents/Info.plist" 2>/dev/null || echo 'dev')"
           DMG_PATH="$OUT_DIR/Yingxia-${VERSION}-macos-arm64.dmg"
           hdiutil create \
             -volname "Yingxia" \

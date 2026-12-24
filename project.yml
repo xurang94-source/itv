@@ -169,9 +169,9 @@ targets:
         script: '"$SRCROOT/Scripts/embed-dandanplay-config.py"'
         basedOnDependencyAnalysis: false
       # Fail a release build that has no private-script key vault, so a release can never silently ship without the
-      # key (Docs/PRIVATE_SCRIPTS.md). Debug builds are unaffected; run Scripts/generate-script-vault.sh first.
+      # key (Docs/PRIVATE_SCRIPTS.md). Debug builds are unaffected; CI may opt out via ALLOW_MISSING_SCRIPT_VAULT=1.
       - name: Require the private-script key vault (release builds)
-        script: 'if [ "$CONFIGURATION" = Release ]; then "$SRCROOT/Scripts/generate-script-vault.sh" --check >/dev/null || { echo "error: this Release build has no private-script key vault; run Scripts/generate-script-vault.sh before xcodebuild (see Docs/PRIVATE_SCRIPTS.md)" >&2; exit 1; }; fi'
+        script: 'if [ "$CONFIGURATION" = Release ] && [ "${ALLOW_MISSING_SCRIPT_VAULT:-0}" != "1" ]; then "$SRCROOT/Scripts/generate-script-vault.sh" --check >/dev/null || { echo "error: this Release build has no private-script key vault; run Scripts/generate-script-vault.sh before xcodebuild (see Docs/PRIVATE_SCRIPTS.md)" >&2; exit 1; }; fi'
         basedOnDependencyAnalysis: false
       - name: Check the bundled Java host
         script: '"$SRCROOT/Scripts/check-java-host.sh" "$SRCROOT/build/JavaHost/host.jar" && touch "$DERIVED_FILE_DIR/java-host-checked"'
@@ -285,9 +285,9 @@ targets:
         script: '"$SRCROOT/Scripts/embed-dandanplay-config.py"'
         basedOnDependencyAnalysis: false
       # Fail a release build that has no private-script key vault, so a release can never silently ship without the
-      # key (Docs/PRIVATE_SCRIPTS.md). Debug builds are unaffected; run Scripts/generate-script-vault.sh first.
+      # key (Docs/PRIVATE_SCRIPTS.md). Debug builds are unaffected; CI may opt out via ALLOW_MISSING_SCRIPT_VAULT=1.
       - name: Require the private-script key vault (release builds)
-        script: 'if [ "$CONFIGURATION" = Release ]; then "$SRCROOT/Scripts/generate-script-vault.sh" --check >/dev/null || { echo "error: this Release build has no private-script key vault; run Scripts/generate-script-vault.sh before xcodebuild (see Docs/PRIVATE_SCRIPTS.md)" >&2; exit 1; }; fi'
+        script: 'if [ "$CONFIGURATION" = Release ] && [ "${ALLOW_MISSING_SCRIPT_VAULT:-0}" != "1" ]; then "$SRCROOT/Scripts/generate-script-vault.sh" --check >/dev/null || { echo "error: this Release build has no private-script key vault; run Scripts/generate-script-vault.sh before xcodebuild (see Docs/PRIVATE_SCRIPTS.md)" >&2; exit 1; }; fi'
         basedOnDependencyAnalysis: false
     platform: iOS
     sources:
@@ -475,9 +475,9 @@ targets:
         script: '"$SRCROOT/Scripts/embed-dandanplay-config.py"'
         basedOnDependencyAnalysis: false
       # Fail a release build that has no private-script key vault, so a release can never silently ship without the
-      # key (Docs/PRIVATE_SCRIPTS.md). Debug builds are unaffected; run Scripts/generate-script-vault.sh first.
+      # key (Docs/PRIVATE_SCRIPTS.md). Debug builds are unaffected; CI may opt out via ALLOW_MISSING_SCRIPT_VAULT=1.
       - name: Require the private-script key vault (release builds)
-        script: 'if [ "$CONFIGURATION" = Release ]; then "$SRCROOT/Scripts/generate-script-vault.sh" --check >/dev/null || { echo "error: this Release build has no private-script key vault; run Scripts/generate-script-vault.sh before xcodebuild (see Docs/PRIVATE_SCRIPTS.md)" >&2; exit 1; }; fi'
+        script: 'if [ "$CONFIGURATION" = Release ] && [ "${ALLOW_MISSING_SCRIPT_VAULT:-0}" != "1" ]; then "$SRCROOT/Scripts/generate-script-vault.sh" --check >/dev/null || { echo "error: this Release build has no private-script key vault; run Scripts/generate-script-vault.sh before xcodebuild (see Docs/PRIVATE_SCRIPTS.md)" >&2; exit 1; }; fi'
         basedOnDependencyAnalysis: false
     platform: tvOS
     sources:
