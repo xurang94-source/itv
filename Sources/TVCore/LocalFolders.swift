@@ -84,6 +84,16 @@ public enum LocalFolders {
         return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? url.hasDirectoryPath
     }
 
+    /// Resolves local metadata for `fileURL`, preferring manual overrides and then sibling Kodi/Emby `.nfo` files.
+    public static func sidecarMetadata(for fileURL: URL) -> NFOMetadata? {
+        guard fileURL.isFileURL else { return nil }
+        let key = fileURL.standardizedFileURL.path
+        if let manual = ManualMetadataOverrides.shared.metadata(for: key) {
+            return manual
+        }
+        return NFOParser.loadSidecar(for: fileURL)
+    }
+
     private static func keep(_ url: URL, isFile: Bool) throws -> LocalFolder {
         // The picker's address reads only while accessed, the bookmark included.
         let scoped = url.startAccessingSecurityScopedResource()

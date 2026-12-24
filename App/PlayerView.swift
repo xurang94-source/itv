@@ -2736,6 +2736,8 @@ enum MacPlayerWindowSize: String, CaseIterable, Sendable {
     weak var session: PlaybackSession?
     let volumeHUD = DesktopVolumeHUD()
     let seekHUD = DesktopSeekHUD()
+    /// Pro desktop playback state: picture adjustments, A-B loop, frame step HUD, and frame capture callback.
+    let proTools = MacPlayerProState()
 
     private var scroll = ScrollAxisLock()
     /// The second click of a double-click went to full screen: its mouse-up is not passed on either.
@@ -3061,6 +3063,8 @@ enum MacPlayerWindowSize: String, CaseIterable, Sendable {
 
     /// Standard quick-skip step in seconds for `j`/`l` playback shortcuts.
     private static let quickSkipSeconds: Double = 10
+    /// Fallback frame duration (24 fps) when stepping frames on non-AVPlayer engines such as mpv.
+    private static let fallbackFrameStepSeconds: Double = 1.0 / 24.0
 
     /// Steps playback speed up or down along `PlaybackSpeed.menuSpeeds()` for non-live media.
     private func stepPlaybackSpeed(by delta: Int) {
@@ -3071,33 +3075,83 @@ enum MacPlayerWindowSize: String, CaseIterable, Sendable {
         // Locate the closest menu speed index so stepping works smoothly even if a fine speed was set previously.
         let closestIndex = speeds.enumerated().min { abs($0.element - current) < abs($1.element - current) }?.offset ?? 0
         let nextIndex = min(max(0, closestIndex + delta), speeds.count - 1)
-        session.setSpeed(speeds[nextIndex])
+        let target = speeds[nextIndex]
+        session.setSpeed(target)
+        proTools.showHUD(PlaybackSpeed.speedLabel(target))
+    }
+
+    /// Steps one frame backward or forward while pausing playback, matching IINA's frame-by-frame control.
+    private func stepFrame(by count: Int) {
+        guard let session, !session.isLive else { return }
+        if !session.paused { session.togglePlayback() }
+        if session.mpv != nil {
+            session.skip(Double(count) * Self.fallbackFrameStepSeconds)
+        } else {
+            session.player.currentItem?.step(byCount: count)
+        }
+        proTools.showHUD(count > 0 ? L10n.text("Next Frame") : L10n.text("Previous Frame"))
+    }
+
+    /// Marks the A or B loop boundary at the current playhead time, or clears an active loop on the third press.
+    private func toggleABLoop() {
+        guard let session, !session.isLive else { return }
+        let current = session.mpv?.currentTime() ?? session.player.currentTime().seconds
+        guard current.isFinite, current >= 0 else { return }
+        proTools.markLoopPoint(at: current)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // ⇧⌘S captures the current decoded video frame from anywhere in the player window.
+        let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "s",
+           !(firstResponder is NSTextView) {
+            proTools.onCaptureFrame?()
+            return true
+        }
         // Preserve system commands and text/slider editing inside native controls.
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               !(firstResponder is NSTextView), !(firstResponder is NSSlider) else { return super.performKeyEquivalent(with: event) }
         switch event.keyCode {
-        case 49: session?.togglePlayback()
         case 123: session?.skip(event.modifierFlags.contains(.shift) ? -60 : -10)
         case 124:
             if event.modifierFlags.contains(.shift) { session?.skip(60) } else { arrowPressed(repeated: event.isARepeat) }
         case 126: adjustVolume(by: 0.05)
         case 125: adjustVolume(by: -0.05)
         case 53:
-            if styleMask.contains(.fullScreen) { toggleFullScreen(nil) }
-            else { return super.performKeyEquivalent(with: event) }
+            if proTools.showsAdjustPanel {
+                proTools.showsAdjustPanel = false
+            } else if styleMask.contains(.fullScreen) {
+                toggleFullScreen(nil)
+            } else {
+                return super.performKeyEquivalent(with: event)
+            }
         default:
-            switch event.charactersIgnoringModifiers?.lowercased() {
-            case "f": toggleFullScreen(nil)
-            case "m": session?.player.isMuted.toggle()
-            case "j": session?.skip(-Self.quickSkipSeconds)
-            case "l": session?.skip(Self.quickSkipSeconds)
-            case "[": stepPlaybackSpeed(by: -1)
-            case "]": stepPlaybackSpeed(by: 1)
-            case "0": if let session, !session.isLive { session.setSpeed(PlaybackSpeed.standard) }
-            default: return super.performKeyEquivalent(with: event)
+            guard let action = MacShortcutStore.shared.action(
+                forKeyCode: event.keyCode,
+                character: event.charactersIgnoringModifiers
+            ) else {
+                return super.performKeyEquivalent(with: event)
+            }
+            switch action {
+            case .togglePlayback: session?.togglePlayback()
+            case .skipBack: session?.skip(-Self.quickSkipSeconds)
+            case .skipForward: session?.skip(Self.quickSkipSeconds)
+            case .speedDown: stepPlaybackSpeed(by: -1)
+            case .speedUp: stepPlaybackSpeed(by: 1)
+            case .speedReset:
+                if let session, !session.isLive {
+                    session.setSpeed(PlaybackSpeed.standard)
+                    proTools.showHUD(PlaybackSpeed.speedLabel(PlaybackSpeed.standard))
+                }
+            case .frameBack: stepFrame(by: -1)
+            case .frameForward: stepFrame(by: 1)
+            case .toggleABLoop: toggleABLoop()
+            case .clearABLoop: proTools.clearLoop()
+            case .togglePictureAdjust:
+                withAnimation(.snappy(duration: 0.25)) { proTools.showsAdjustPanel.toggle() }
+            case .captureFrame: proTools.onCaptureFrame?()
+            case .toggleFullScreen: toggleFullScreen(nil)
+            case .toggleMute: session?.player.isMuted.toggle()
             }
         }
         return true
@@ -3413,6 +3467,8 @@ private struct DesktopPlaybackView: View {
     @State private var asksSubtitleAddress = false
     @State private var searchesSubtitles = false
     @State private var subtitleSlot = ExternalSubtitles.Slot.primary
+    /// Highlights the player window border when dragging local video or subtitle files onto it.
+    @State private var dropTargeted = false
 
     private var showsChrome: Bool { idle.visible || session.error != nil }
     private var waitContent: PlaybackWaitContent? {
@@ -3446,9 +3502,23 @@ private struct DesktopPlaybackView: View {
             ZStack {
                 Color.black
                 DesktopVideoView(player: session.player, presentation: picture, pip: pip) { session.setDisplayReady($0) }
+                    .brightness(window.proTools.brightness)
+                    .contrast(window.proTools.contrast)
+                    .saturation(window.proTools.saturation)
+                    .rotationEffect(.degrees(window.proTools.rotationDegrees))
+                    .scaleEffect(x: window.proTools.mirrored ? -1 : 1, y: 1)
                     .contextMenu { optionsContextMenu }
                 // The mpv engine's picture, when it plays the file instead of AVPlayer (`MPVPlayback`).
-                if let mpv = session.mpv { MPVSurface(playback: mpv, gravity: picture.gravity).pictureFrame(picture).allowsHitTesting(false) }
+                if let mpv = session.mpv {
+                    MPVSurface(playback: mpv, gravity: picture.gravity)
+                        .pictureFrame(picture)
+                        .brightness(window.proTools.brightness)
+                        .contrast(window.proTools.contrast)
+                        .saturation(window.proTools.saturation)
+                        .rotationEffect(.degrees(window.proTools.rotationDegrees))
+                        .scaleEffect(x: window.proTools.mirrored ? -1 : 1, y: 1)
+                        .allowsHitTesting(false)
+                }
                 // Over the picture and under everything else, and the mouse goes through them to the picture, whose
                 // click plays or pauses (PlaybackWindow), except the wait line hint (#5117).
                 Group {
@@ -3490,6 +3560,25 @@ private struct DesktopPlaybackView: View {
                     DesktopSeekLabel(hud: window.seekHUD, volume: window.volumeHUD, session: session, saver: frames)
                 }
                 FrameSaverNotice(saver: frames, top: 60)
+                DesktopProHUDNotice(proTools: window.proTools, top: showsChrome ? 60 : 18)
+                DesktopABLoopPill(proTools: window.proTools, top: showsChrome ? 104 : 56)
+                Group {
+                    if window.proTools.showsAdjustPanel && session.error == nil && playingOn == nil {
+                        DesktopPictureAdjustPanel(proTools: window.proTools)
+                            .padding(.top, showsChrome ? 64 : 20)
+                            .padding(.trailing, 18)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .animation(.snappy(duration: 0.25), value: window.proTools.showsAdjustPanel)
+                if dropTargeted {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Brand.accent.opacity(0.85), lineWidth: 3)
+                        .padding(10)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
                 // Under the top row of buttons, and with them: it goes when they do, so the picture is the viewer's
                 // again (#1446).
                 Group {
@@ -3613,6 +3702,13 @@ private struct DesktopPlaybackView: View {
             if let mpv = session.mpv { clock.attach(mpv) } else { clock.attach(session.player) }
             pip.subtitles = session.subtitles
             pip.enhancer = session.enhancer
+            window.proTools.onCaptureFrame = { frames.save(session.player, title: channel.name) }
+        }
+        .onChange(of: clock.position) { _, position in
+            if let start = window.proTools.loopStart, let end = window.proTools.loopEnd,
+               end > start, position >= end, !session.paused {
+                Task { await session.seekPlaybackAndWait(to: start) }
+            }
         }
         // Played here again (Space, say): the other device no longer has it to itself.
         .onChange(of: session.paused) { _, paused in
@@ -3635,13 +3731,25 @@ private struct DesktopPlaybackView: View {
         .driveTVSignIn($tvSignIn) {}
         // Do not stop PiP here: hiding the window for Picture in Picture (`orderOut`) must leave the floating window
         // playing (#2533, #2318). `PlayerWindowController.windowWillClose` stops PiP when the window actually closes.
-        .onDisappear { idle.detach(); window.volumeHUD.hide(); tvBrowser.stop(); CastController.shared.detach(); clock.detach() }
+        .onDisappear { idle.detach(); window.volumeHUD.hide(); window.proTools.onCaptureFrame = nil; tvBrowser.stop(); CastController.shared.detach(); clock.detach() }
         .subtitleImport(files: $importsSubtitleFile, address: $asksSubtitleAddress, search: $searchesSubtitles, subtitles: session.externalSubtitles, slot: subtitleSlot)
-        // A subtitle file dropped on the video shows on it (#576).
+        // Dropped subtitle files attach immediately (#576); dropped local media files open directly for playback.
         .dropDestination(for: URL.self) { urls, _ in
-            let files = urls.filter(ExternalSubtitles.handles)
-            files.forEach { session.externalSubtitles.add(file: $0) }
-            return !files.isEmpty
+            let subtitles = urls.filter(ExternalSubtitles.handles)
+            if !subtitles.isEmpty {
+                subtitles.forEach { session.externalSubtitles.add(file: $0) }
+                if let first = subtitles.first {
+                    window.proTools.showHUD(L10n.text("Subtitle Loaded: %@", first.lastPathComponent))
+                }
+                return true
+            }
+            if let media = urls.first(where: Store.playsOpenedFile) {
+                store.playLocalFile(media)
+                return true
+            }
+            return false
+        } isTargeted: { targeted in
+            dropTargeted = targeted
         }
     }
 
@@ -3948,6 +4056,244 @@ private struct DesktopPlaybackView: View {
     }
 }
 
+/// Observable state for macOS desktop pro playback tools (picture adjustments, A-B loop, HUD, and frame capture).
+@MainActor @Observable final class MacPlayerProState {
+    /// Allowed bounds and defaults for picture adjustment sliders.
+    enum Limits {
+        /// Default neutral brightness offset.
+        static let defaultBrightness: Double = 0
+        /// Default neutral contrast multiplier.
+        static let defaultContrast: Double = 1
+        /// Default neutral saturation multiplier.
+        static let defaultSaturation: Double = 1
+        /// Minimum/maximum brightness offset range.
+        static let brightnessRange: ClosedRange<Double> = -0.5...0.5
+        /// Minimum/maximum contrast multiplier range.
+        static let contrastRange: ClosedRange<Double> = 0.5...2.0
+        /// Minimum/maximum saturation multiplier range.
+        static let saturationRange: ClosedRange<Double> = 0...2.0
+        /// Rotation increment per quarter-turn click (degrees).
+        static let rotationStep: Double = 90
+        /// Full circle modulus in degrees.
+        static let fullTurn: Double = 360
+        /// Minimum segment length (seconds) between A and B loop points.
+        static let minLoopSpan: Double = 0.5
+        /// Auto-hide delay for transient pro tool HUD pills.
+        static let hudDuration: Duration = .seconds(2)
+    }
+
+    var brightness: Double = Limits.defaultBrightness
+    var contrast: Double = Limits.defaultContrast
+    var saturation: Double = Limits.defaultSaturation
+    var rotationDegrees: Double = 0
+    var mirrored = false
+    var showsAdjustPanel = false
+    var loopStart: Double?
+    var loopEnd: Double?
+    private(set) var hudMessage: String?
+    /// Closure wired by `DesktopPlaybackView` to save the current frame via `FrameSaver`.
+    @ObservationIgnored var onCaptureFrame: (() -> Void)?
+    @ObservationIgnored private var hudTask: Task<Void, Never>?
+
+    /// Whether any picture adjustment differs from neutral defaults.
+    var isAdjusted: Bool {
+        brightness != Limits.defaultBrightness
+            || contrast != Limits.defaultContrast
+            || saturation != Limits.defaultSaturation
+            || rotationDegrees != 0
+            || mirrored
+    }
+
+    /// Resets all picture adjustments back to neutral defaults.
+    func resetPicture() {
+        brightness = Limits.defaultBrightness
+        contrast = Limits.defaultContrast
+        saturation = Limits.defaultSaturation
+        rotationDegrees = 0
+        mirrored = false
+        showHUD(L10n.text("Picture Reset"))
+    }
+
+    /// Rotates video clockwise by 90 degrees.
+    func rotateClockwise() {
+        rotationDegrees = (rotationDegrees + Limits.rotationStep).truncatingRemainder(dividingBy: Limits.fullTurn)
+    }
+
+    /// Marks A point, then B point, or clears an already active A-B loop.
+    func markLoopPoint(at seconds: Double) {
+        if loopStart == nil {
+            loopStart = seconds
+            loopEnd = nil
+            showHUD(L10n.text("Loop A: %@", Self.formatTime(seconds)))
+        } else if let start = loopStart, loopEnd == nil {
+            let low = min(start, seconds)
+            let high = max(start, seconds)
+            guard high - low >= Limits.minLoopSpan else {
+                showHUD(L10n.text("Loop segment too short"))
+                return
+            }
+            loopStart = low
+            loopEnd = high
+            showHUD(L10n.text("A-B Loop: %@ – %@", Self.formatTime(low), Self.formatTime(high)))
+        } else {
+            clearLoop()
+        }
+    }
+
+    /// Clears active A-B loop boundaries.
+    func clearLoop() {
+        guard loopStart != nil || loopEnd != nil else { return }
+        loopStart = nil
+        loopEnd = nil
+        showHUD(L10n.text("A-B Loop Cleared"))
+    }
+
+    /// Displays a transient Liquid Glass HUD message in the player window.
+    func showHUD(_ message: String) {
+        withAnimation(.easeOut(duration: 0.18)) { hudMessage = message }
+        hudTask?.cancel()
+        hudTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Limits.hudDuration)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) { self?.hudMessage = nil }
+        }
+    }
+
+    /// Formats seconds as `MM:SS` or `H:MM:SS` for loop pills.
+    static func formatTime(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
+    }
+}
+
+/// Floating Liquid Glass video picture adjustment panel (brightness, contrast, saturation, rotation, mirror).
+private struct DesktopPictureAdjustPanel: View {
+    @Bindable var proTools: MacPlayerProState
+
+    /// Fixed panel width matching macOS 26 popover proportions.
+    private static let panelWidth: CGFloat = 290
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(L10n.text("Picture Adjustments"), systemImage: "slider.horizontal.3")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button {
+                    proTools.resetPicture()
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                }
+                .buttonStyle(.plain)
+                .disabled(!proTools.isAdjusted)
+                .help(L10n.text("Reset"))
+                Button {
+                    withAnimation(.snappy(duration: 0.22)) { proTools.showsAdjustPanel = false }
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.plain)
+                .help(L10n.text("Close"))
+            }
+            sliderRow(title: L10n.text("Brightness"), value: $proTools.brightness, range: MacPlayerProState.Limits.brightnessRange)
+            sliderRow(title: L10n.text("Contrast"), value: $proTools.contrast, range: MacPlayerProState.Limits.contrastRange)
+            sliderRow(title: L10n.text("Saturation"), value: $proTools.saturation, range: MacPlayerProState.Limits.saturationRange)
+            HStack(spacing: 8) {
+                Button {
+                    proTools.rotateClockwise()
+                } label: {
+                    Label("\(Int(proTools.rotationDegrees))°", systemImage: "rotate.right")
+                        .frame(maxWidth: .infinity)
+                }
+                .controlButton()
+                Button {
+                    proTools.mirrored.toggle()
+                } label: {
+                    Label(L10n.text("Mirror"), systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                        .frame(maxWidth: .infinity)
+                }
+                .controlButton(prominent: proTools.mirrored)
+            }
+        }
+        .padding(16)
+        .frame(width: Self.panelWidth)
+        .playerSurface(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous), backed: true)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func sliderRow(title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text(String(format: "%.2f", value.wrappedValue))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range)
+                .controlSize(.small)
+        }
+    }
+}
+
+/// Top pill showing active A-B loop state with one-click clear.
+private struct DesktopABLoopPill: View {
+    let proTools: MacPlayerProState
+    let top: CGFloat
+
+    var body: some View {
+        if let start = proTools.loopStart {
+            HStack(spacing: 8) {
+                Image(systemName: "repeat")
+                    .font(.caption.weight(.semibold))
+                if let end = proTools.loopEnd {
+                    Text("A-B \(MacPlayerProState.formatTime(start)) – \(MacPlayerProState.formatTime(end))")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                } else {
+                    Text("A \(MacPlayerProState.formatTime(start)) → …")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                }
+                Button {
+                    proTools.clearLoop()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .playerSurface(.regular, in: Capsule(), backed: true)
+            .padding(.top, top)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .transition(.opacity)
+        }
+    }
+}
+
+/// Transient HUD capsule announcing frame steps, loop changes, speed resets, and dropped subtitles.
+private struct DesktopProHUDNotice: View {
+    let proTools: MacPlayerProState
+    let top: CGFloat
+
+    var body: some View {
+        if let message = proTools.hudMessage {
+            Text(message)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .playerSurface(.regular, in: Capsule(), backed: true)
+                .padding(.top, top)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+        }
+    }
+}
+
 /// The danmaku in a menu of its own, as on iPhone. Equal to itself while nothing it is built from changes, as
 /// `DesktopOptionsMenu` is: in a live room every chat message evaluates the player again (#846).
 private struct DesktopDanmakuMenu: View, Equatable {
@@ -4105,6 +4451,15 @@ private struct DesktopOptionsMenu: View, Equatable {
         Button(L10n.text("Save Frame")) { frames.save(session.player, title: channel.name) }
             .disabled(!session.showsPicture || frames.busy || playsElsewhere)
             .accessibilityIdentifier("player.saveFrame")
+        Button(L10n.text("Picture Adjustments")) {
+            withAnimation(.snappy(duration: 0.25)) { window.proTools.showsAdjustPanel.toggle() }
+        }
+        if !session.isLive {
+            Button(L10n.text(window.proTools.loopEnd != nil ? "Clear A-B Loop" : "Set A-B Loop Point")) {
+                let current = session.mpv?.currentTime() ?? session.player.currentTime().seconds
+                if current.isFinite && current >= 0 { window.proTools.markLoopPoint(at: current) }
+            }
+        }
         Divider()
         Button(L10n.text("Enter / Exit Full Screen")) { window.toggleFullScreen(nil) }
         Button(L10n.text("Retry")) { retryCatalogPlayback(session, channel: channel, store: store) }

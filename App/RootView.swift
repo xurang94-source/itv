@@ -1248,7 +1248,9 @@ extension Notification.Name {
 
 /// Liquid Glass keyboard shortcuts overview sheet for macOS (⌘/).
 private struct MacShortcutsSheet: View {
+    @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @State private var shortcuts = MacShortcutStore.shared
 
     /// A grouped list of macOS keyboard shortcuts displayed in the overview sheet.
     private struct GroupItem: Identifiable {
@@ -1271,15 +1273,19 @@ private struct MacShortcutsSheet: View {
                 ("⌘/", L10n.text("Keyboard Shortcuts")),
             ]),
             GroupItem(id: "video", title: L10n.text("Video Player"), items: [
-                ("Space", L10n.text("Play / Pause")),
+                (shortcuts.displayKey(for: .togglePlayback), L10n.text("Play / Pause")),
                 ("← / →", L10n.text("Skip 10s (Hold → to Boost)")),
                 ("⇧← / ⇧→", L10n.text("Skip 60s")),
-                ("J / L", L10n.text("Back / Forward 10s")),
+                ("\(shortcuts.displayKey(for: .skipBack)) / \(shortcuts.displayKey(for: .skipForward))", L10n.text("Back / Forward 10s")),
                 ("↑ / ↓", L10n.text("Volume Up / Down")),
-                ("[ / ]", L10n.text("Decrease / Increase Speed")),
-                ("0", L10n.text("Reset Playback Speed (1×)")),
-                ("F / Esc", L10n.text("Toggle / Exit Full Screen")),
-                ("M", L10n.text("Mute")),
+                ("\(shortcuts.displayKey(for: .speedDown)) / \(shortcuts.displayKey(for: .speedUp))", L10n.text("Decrease / Increase Speed")),
+                (shortcuts.displayKey(for: .speedReset), L10n.text("Reset Playback Speed (1×)")),
+                ("\(shortcuts.displayKey(for: .frameBack)) / \(shortcuts.displayKey(for: .frameForward))", L10n.text("Previous / Next Frame")),
+                ("\(shortcuts.displayKey(for: .toggleABLoop)) / \(shortcuts.displayKey(for: .clearABLoop))", L10n.text("A-B Loop / Clear Loop")),
+                (shortcuts.displayKey(for: .togglePictureAdjust), L10n.text("Picture Adjustments")),
+                ("⇧⌘S / \(shortcuts.displayKey(for: .captureFrame))", L10n.text("Save Frame")),
+                ("\(shortcuts.displayKey(for: .toggleFullScreen)) / Esc", L10n.text("Toggle / Exit Full Screen")),
+                (shortcuts.displayKey(for: .toggleMute), L10n.text("Mute")),
             ]),
             GroupItem(id: "music", title: L10n.text("Music & Window"), items: [
                 ("Space", L10n.text("Play / Pause")),
@@ -1298,8 +1304,13 @@ private struct MacShortcutsSheet: View {
                 Label(L10n.text("Keyboard Shortcuts"), systemImage: "keyboard")
                     .font(.title3.weight(.semibold))
                 Spacer()
+                Button(L10n.text("Customize…")) {
+                    dismiss()
+                    store.section = .settings
+                }
+                .controlButton()
                 Button(L10n.text("Done")) { dismiss() }
-                    .controlButton()
+                    .controlButton(prominent: true)
                     .keyboardShortcut(.cancelAction)
             }
             ScrollView {
@@ -1333,7 +1344,7 @@ private struct MacShortcutsSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 480, height: 520)
+        .frame(width: 500, height: 560)
         .glassSurface(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .presentationBackground(.clear)
     }

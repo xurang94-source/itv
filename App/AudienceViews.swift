@@ -85,6 +85,10 @@ struct AudienceStack: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L10n.text("People who watched: %lld", summary.count))
         .task(id: people.count) {
+            #if os(macOS)
+            // Keep cover audience badges static on macOS to eliminate continuous background spring animations on Discover.
+            return
+            #else
             guard people.count > 3 else { return }
             // Each stack starts at a moment of its own, so a row of covers doesn't turn in step. Off screen the task
             // ends, so only the covers in view ever redraw.
@@ -93,6 +97,7 @@ struct AudienceStack: View {
                 if !reduceMotion { withAnimation(.spring(duration: 0.55, bounce: 0.25)) { turn += 1 } }
                 try? await Task.sleep(for: .seconds(Self.interval))
             }
+            #endif
         }
     }
 

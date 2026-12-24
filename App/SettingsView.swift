@@ -1437,6 +1437,9 @@ struct FormSettingsView: View {
                 // Settings, so it is picked here.
                 languagePickerRows
             }
+            #if os(macOS)
+            MacDesktopExperienceSection()
+            #endif
             #endif
 
             #if os(macOS)
@@ -6249,3 +6252,95 @@ struct MediaBadgesView: View {
         #endif
     }
 }
+
+#if os(macOS)
+/// macOS desktop workspace preset, section visibility, shortcuts, menu bar control, and on-demand memory cleanup.
+private struct MacDesktopExperienceSection: View {
+    @Environment(Store.self) private var store
+    @AppStorage(MacMenuBarSetting.key) private var showsMenuBarExtra = true
+    @State private var releasingMemory = false
+    @State private var memoryReleasedNotice = false
+
+    /// Duration before clearing the memory cleanup confirmation badge.
+    private static let noticeDuration: Duration = .seconds(2)
+
+    var body: some View {
+        Section {
+            Picker(selection: Binding(
+                get: { store.macWorkspaceMode },
+                set: { store.applyWorkspaceMode($0) }
+            )) {
+                ForEach(MacWorkspaceMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            } label: {
+                FormLabel(
+                    symbol: "sparkles.rectangle.stack.fill",
+                    tint: .indigo,
+                    title: L10n.text("Workspace Mode"),
+                    subtitle: L10n.text("Pure Cinema hides Music, Manga and Novels and defers their background services for lower memory and faster launch.")
+                )
+            }
+            FormLink(symbol: "eye.slash.fill", tint: .teal, title: L10n.text("Hide or Show Sections")) {
+                MacSectionVisibilitySettingsView()
+            }
+            FormLink(symbol: "keyboard", tint: .blue, title: L10n.text("Keyboard Shortcuts")) {
+                MacShortcutsSettingsView()
+            }
+            Toggle(isOn: $showsMenuBarExtra) {
+                FormLabel(
+                    symbol: "menubar.rectangle",
+                    tint: .cyan,
+                    title: L10n.text("Show Menu Bar Controls"),
+                    subtitle: L10n.text("Keep a lightweight Yingxia control icon in the macOS menu bar.")
+                )
+            }
+            .settingsSwitch()
+            SettingsActionRow(
+                symbol: memoryReleasedNotice ? "checkmark.circle.fill" : "memorychip",
+                tint: memoryReleasedNotice ? .green : .orange,
+                title: memoryReleasedNotice ? L10n.text("Idle Memory Released") : L10n.text("Release Idle Memory"),
+                busy: releasingMemory
+            ) {
+                guard !releasingMemory else { return }
+                releasingMemory = true
+                Task { @MainActor in
+                    await store.releaseIdleMemory()
+                    releasingMemory = false
+                    memoryReleasedNotice = true
+                    try? await Task.sleep(for: Self.noticeDuration)
+                    memoryReleasedNotice = false
+                }
+            }
+        } header: {
+            Text(L10n.text("macOS Experience"))
+        }
+    }
+}
+
+/// Settings subpage letting macOS users show or hide individual sidebar sections.
+private struct MacSectionVisibilitySettingsView: View {
+    @Environment(Store.self) private var store
+
+    /// All sidebar sections toggleable by macOS users (Settings always remains visible).
+    private static let toggleableSections: [AppSection] = [
+        .home, .discover, .search, .live, .music, .manga, .novels, .sites, .history, .favorites, .downloads, .incognito,
+    ]
+
+    var body: some View {
+        SettingsPage(title: L10n.text("Hide or Show Sections"), symbol: "eye.slash.fill", glassCards: true) {
+            SettingsGroup(footer: L10n.text("Hidden sections are removed from the sidebar and skip non-essential startup work.")) {
+                ForEach(Self.toggleableSections) { section in
+                    Toggle(isOn: Binding(
+                        get: { !store.userHiddenSections.contains(section) },
+                        set: { store.setSectionHidden(section, hidden: !$0) }
+                    )) {
+                        FormLabel(symbol: section.icon, tint: .accentColor, title: section.title)
+                    }
+                    .settingsSwitch()
+                }
+            }
+        }
+    }
+}
+#endif

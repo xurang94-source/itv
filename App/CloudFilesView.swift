@@ -112,6 +112,10 @@ struct CloudFolderView: View {
     @State private var editingServer: AListServer?
     /// A comic archive or folder of pictures being opened in the comic reader.
     @State private var comicRequest: CloudComicRequest?
+    #if os(macOS)
+    /// Selected media file whose NFO metadata or manual override is being inspected or edited.
+    @State private var editingNFOFile: CloudFile?
+    #endif
     #if !os(tvOS)
     /// The list's search text, and the kind of file its tabs show (nil for all).
     @State private var query = ""
@@ -242,6 +246,11 @@ struct CloudFolderView: View {
         #endif
         .task { if files == nil { await load() } }
         .cloudComicReader($comicRequest)
+        #if os(macOS)
+        .sheet(item: $editingNFOFile) { file in
+            CloudFileNFOEditorSheet(drive: drive, file: file)
+        }
+        #endif
         #if !os(tvOS)
         .alert(L10n.text("Folder Password"), isPresented: $asksPassword) {
             SecureField(L10n.text("Password"), text: $password)
@@ -415,6 +424,11 @@ struct CloudFolderView: View {
             .contextMenu {
                 fileMenu(file) {
                     pinButton(file); FavoriteMenuButton(item: item, name: file.name)
+                    #if os(macOS)
+                    Button(L10n.text("NFO / Match Metadata"), menuIcon: "doc.text") {
+                        editingNFOFile = file
+                    }
+                    #endif
                     // A song goes into the listener's playlists and plays from the drive from there (#7896).
                     if MusicCloudFiles.isSong(file, in: drive) { MusicPlaylistMenu(tracks: [MusicCloudFiles.track(file, in: drive)]) }
                 }
@@ -1380,3 +1394,132 @@ extension View {
         #endif
     }
 }
+
+#if os(macOS)
+/// Liquid Glass sheet for viewing, manually correcting, and exporting Kodi/Emby `.nfo` metadata for library files.
+private struct CloudFileNFOEditorSheet: View {
+    let drive: CloudFilesDrive
+    let file: CloudFile
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var kind: NFOMetadata.Kind = .movie
+    @State private var title = ""
+    @State private var yearText = ""
+    @State private var tmdbID = ""
+    @State private var imdbID = ""
+    @State private var ratingText = ""
+    @State private var plot = ""
+    @State private var statusMessage: String?
+
+    /// Storage key uniquely identifying this file inside `ManualMetadataOverrides`.
+    private var overrideKey: String {
+        if let localURL { return localURL.standardizedFileURL.path }
+        return "\(drive.key)::\(file.id)"
+    }
+
+    /// Local file URL when browsing a macOS local folder whose `file.id` points to a real path on disk.
+    private var localURL: URL? {
+        guard case .local = drive else { return nil }
+        let url = URL(fileURLWithPath: file.id)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Label(L10n.text("NFO / Match Metadata"), systemImage: "doc.text")
+                    .font(.title3.weight(.semibold))
+                Spacer()
+                Button(L10n.text("Cancel")) { dismiss() }
+                    .controlButton()
+                    .keyboardShortcut(.cancelAction)
+                Button(L10n.text("Save")) { saveMetadata() }
+                    .controlButton(prominent: true)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            Text(file.name)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+
+            Form {
+                Picker(L10n.text("Kind"), selection: $kind) {
+                    Text(L10n.text("Movie")).tag(NFOMetadata.Kind.movie)
+                    Text(L10n.text("TV Show")).tag(NFOMetadata.Kind.tvshow)
+                    Text(L10n.text("Episode")).tag(NFOMetadata.Kind.episodedetails)
+                }
+                TextField(L10n.text("Title"), text: $title)
+                TextField(L10n.text("Year"), text: $yearText)
+                TextField("TMDB ID", text: $tmdbID)
+                TextField("IMDb ID", text: $imdbID)
+                TextField(L10n.text("Rating"), text: $ratingText)
+                TextField(L10n.text("Overview"), text: $plot, axis: .vertical)
+                    .lineLimit(3...6)
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .contentPanel(cornerRadius: 16)
+
+            if let statusMessage {
+                Text(statusMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(20)
+        .frame(width: 480, height: 480)
+        .glassSurface(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .presentationBackground(.clear)
+        .onAppear(perform: loadInitialMetadata)
+    }
+
+    private func loadInitialMetadata() {
+        let loaded: NFOMetadata?
+        if let localURL {
+            loaded = LocalFolders.sidecarMetadata(for: localURL)
+        } else {
+            loaded = ManualMetadataOverrides.shared.metadata(for: overrideKey)
+        }
+        if let loaded {
+            kind = loaded.kind
+            title = loaded.title
+            yearText = loaded.year.map(String.init) ?? ""
+            tmdbID = loaded.tmdbID ?? ""
+            imdbID = loaded.imdbID ?? ""
+            ratingText = loaded.rating.map { String(format: "%.1f", $0) } ?? ""
+            plot = loaded.plot ?? ""
+        } else {
+            let stem = (file.name as NSString).deletingPathExtension
+            title = file.title ?? stem
+        }
+    }
+
+    private func saveMetadata() {
+        let cleanedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedTitle.isEmpty else { return }
+        let metadata = NFOMetadata(
+            kind: kind,
+            title: cleanedTitle,
+            plot: plot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : plot.trimmingCharacters(in: .whitespacesAndNewlines),
+            year: Int(yearText.trimmingCharacters(in: .whitespacesAndNewlines)),
+            rating: Double(ratingText.trimmingCharacters(in: .whitespacesAndNewlines)),
+            tmdbID: tmdbID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : tmdbID.trimmingCharacters(in: .whitespacesAndNewlines),
+            imdbID: imdbID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : imdbID.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        ManualMetadataOverrides.shared.save(metadata, for: overrideKey)
+        if let localURL {
+            do {
+                try NFOParser.writeSidecar(metadata, for: localURL)
+                statusMessage = L10n.text("Saved sidecar NFO file.")
+                dismiss()
+            } catch {
+                statusMessage = L10n.text("Saved override locally; NFO export failed: %@", error.localizedDescription)
+            }
+        } else {
+            dismiss()
+        }
+    }
+}
+#endif

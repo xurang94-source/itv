@@ -1,6 +1,34 @@
 import SwiftUI
 import TVCore
 
+#if os(macOS)
+/// macOS workspace presets controlling which sidebar verticals are active to keep memory and chrome lightweight.
+enum MacWorkspaceMode: String, CaseIterable, Identifiable, Sendable {
+    /// Cinema-focused layout showing Watch Now, Discover, Live TV, Search, Sources, and Library while hiding non-video verticals.
+    case pureCinema
+    /// Full media center showing all available modules including Music, Manga, and Novels.
+    case fullMedia
+    /// User-customized section visibility selection.
+    case custom
+
+    /// Storage key recording the viewer's explicit workspace preset choice.
+    static let storageKey = "mac.workspaceMode"
+    /// Sections hidden by default in Pure Cinema mode to keep startup and sidebar lightweight.
+    static let pureCinemaHiddenSections: Set<AppSection> = [.music, .manga, .novels]
+
+    var id: String { rawValue }
+
+    /// Localized display title for the preset.
+    var title: String {
+        switch self {
+        case .pureCinema: L10n.text("Pure Cinema")
+        case .fullMedia: L10n.text("Full Media")
+        case .custom: L10n.text("Custom")
+        }
+    }
+}
+#endif
+
 /// A picked file whose name is already used by a file in the app (#1682): the viewer chooses to replace that copy or
 /// to keep both, the new one stored under a free name.
 struct ImportConflict: Equatable, Sendable {
@@ -366,14 +394,70 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     /// Sidebar. Not backed up, as the tab order isn't.
     static let userHiddenSectionsKey = "hiddenAppSections"
     /// Sections the viewer switched off (#8740). Settings can't be one: without it the page itself is unreachable.
-    /// The key is written only on iOS, where the switches are; everywhere else the set stays empty.
-    var userHiddenSections: Set<AppSection> = Set((UserDefaults.standard.string(forKey: Store.userHiddenSectionsKey) ?? "")
-        .split(separator: ",").compactMap { AppSection(rawValue: String($0)) }).subtracting([.settings]) {
+    var userHiddenSections: Set<AppSection> = Store.loadInitialHiddenSections() {
         didSet {
             let sections = userHiddenSections.subtracting([.settings])
             UserDefaults.standard.set(sections.map(\.rawValue).sorted().joined(separator: ","), forKey: Self.userHiddenSectionsKey)
         }
     }
+
+    /// Loads saved hidden sections; on fresh macOS launches without an explicit choice, applies Pure Cinema defaults.
+    private static func loadInitialHiddenSections() -> Set<AppSection> {
+        let defaults = UserDefaults.standard
+        #if os(macOS)
+        if defaults.object(forKey: Self.userHiddenSectionsKey) == nil,
+           defaults.string(forKey: MacWorkspaceMode.storageKey) == nil {
+            return MacWorkspaceMode.pureCinemaHiddenSections
+        }
+        #endif
+        let stored = defaults.string(forKey: Self.userHiddenSectionsKey) ?? ""
+        return Set(stored.split(separator: ",").compactMap { AppSection(rawValue: String($0)) }).subtracting([.settings])
+    }
+
+    #if os(macOS)
+    /// Current macOS workspace preset derived from `userHiddenSections`.
+    var macWorkspaceMode: MacWorkspaceMode {
+        let hidden = userHiddenSections.subtracting([.settings])
+        if hidden == MacWorkspaceMode.pureCinemaHiddenSections { return .pureCinema }
+        if hidden.isEmpty { return .fullMedia }
+        return .custom
+    }
+
+    /// Applies a macOS workspace preset to show only needed modules and keep idle background work minimal.
+    func applyWorkspaceMode(_ mode: MacWorkspaceMode) {
+        UserDefaults.standard.set(mode.rawValue, forKey: MacWorkspaceMode.storageKey)
+        switch mode {
+        case .pureCinema:
+            userHiddenSections = MacWorkspaceMode.pureCinemaHiddenSections
+            if userHiddenSections.contains(section) { section = .home }
+        case .fullMedia:
+            userHiddenSections = []
+        case .custom:
+            break
+        }
+    }
+
+    /// Toggles visibility of a single macOS sidebar section and persists the custom selection.
+    func setSectionHidden(_ target: AppSection, hidden: Bool) {
+        guard target != .settings else { return }
+        if hidden {
+            userHiddenSections.insert(target)
+            if section == target { section = .home }
+        } else {
+            userHiddenSections.remove(target)
+        }
+        UserDefaults.standard.set(macWorkspaceMode.rawValue, forKey: MacWorkspaceMode.storageKey)
+    }
+
+    /// Releases idle caches and unused plugin runtimes on macOS to reduce memory footprint on demand.
+    func releaseIdleMemory() async {
+        MediaCache.shared.clear()
+        await Task.detached(priority: .utility) {
+            URLCache.shared.removeAllCachedResponses()
+        }.value
+        await MangaRuntime.shared.releaseIdle()
+    }
+    #endif
     /// The open profile's defaults: the main defaults for the main profile.
     private var defaults: UserDefaults
     /// The main defaults, which QA's switches are read from.

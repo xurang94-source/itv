@@ -4,7 +4,9 @@ import TVCore
 @main struct TVBoxApp: App {
     #if os(macOS)
     /// Delay before focusing the toolbar search field after switching to Global Search (⇧⌘F).
-    private static let searchFocusDelay: Duration = .milliseconds(80)
+    static let searchFocusDelay: Duration = .milliseconds(80)
+    /// Controls visibility of the lightweight macOS menu bar extra.
+    @AppStorage(MacMenuBarSetting.key) private var showsMenuBarExtra = true
     #endif
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
@@ -131,10 +133,25 @@ import TVCore
                 .task { PlayOnController.shared.start(store) }
                 #endif
                 #if os(macOS)
-                // The song in Control Centre and on the keyboard's media keys, and Space for play and pause (#5412, #6115).
+                // Install playback keyboard monitor; defer music remote & floating lyrics until Music is enabled or playing.
                 .task {
-                    MusicRemoteControl.install(store)
                     MacPlaybackKeys.install(store)
+                    if !store.hiddenSections.contains(.music) || store.music.track != nil {
+                        MusicRemoteControl.install(store)
+                        MusicFloatingLyricsWindow.shared.start(store)
+                    }
+                }
+                .onChange(of: store.music.track != nil) { _, hasTrack in
+                    if hasTrack {
+                        MusicRemoteControl.install(store)
+                        MusicFloatingLyricsWindow.shared.start(store)
+                    }
+                }
+                .onChange(of: store.hiddenSections.contains(.music)) { _, hidden in
+                    if !hidden {
+                        MusicRemoteControl.install(store)
+                        MusicFloatingLyricsWindow.shared.start(store)
+                    }
                 }
                 #endif
                 #if os(tvOS)
@@ -144,8 +161,6 @@ import TVCore
                 #if os(macOS)
                 // The Dock icon picked in Settings › App Icon; the bundle's own shows until here.
                 .task { AppIcons.shared.apply() }
-                // Floating Lyrics (#5169): a window over other apps while a song plays, once switched on.
-                .task { MusicFloatingLyricsWindow.shared.start(store) }
                 #if DEBUG
                 // `-qaAppearance dark|light` draws the app in that appearance whatever the Mac's is, for screenshots.
                 .task {
@@ -377,9 +392,61 @@ import TVCore
             return WindowPlacement(CGPoint(x: screen.maxX - size.width - 20, y: screen.maxY - size.height - 20), size: size)
         }
         .keyboardShortcut("m", modifiers: [.command, .shift])
+        // Lightweight macOS menu bar control for quick playback, window focus, and workspace switching.
+        MenuBarExtra(L10n.text("Yingxia"), systemImage: "play.rectangle.fill", isInserted: $showsMenuBarExtra) {
+            MacMenuBarContent(store: store)
+        }
         #endif
     }
 }
+
+#if os(macOS)
+/// Persistent setting key for showing the macOS menu bar quick-control extra.
+enum MacMenuBarSetting {
+    /// UserDefaults key controlling whether `MenuBarExtra` is inserted in the macOS menu bar.
+    static let key = "mac.menuBarControls"
+}
+
+/// Menu items rendered inside the macOS `MenuBarExtra` status item.
+private struct MacMenuBarContent: View {
+    let store: Store
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button(L10n.text("Show Yingxia")) {
+            MusicMiniWindow.showMain()
+        }
+        Divider()
+        if let track = store.music.track {
+            Text(track.title)
+                .font(.caption)
+            Button(L10n.text(store.music.phase == .playing ? "Pause" : "Play")) { store.music.toggle() }
+            Button(L10n.text("Next Song")) { store.music.next() }
+                .disabled(!store.music.canAdvance)
+            Button(L10n.text("Mini Player")) { openWindow(id: MusicMacMiniPlayer.windowID) }
+            Divider()
+        }
+        Menu(L10n.text("Workspace Mode")) {
+            Button(L10n.text("Pure Cinema")) { store.applyWorkspaceMode(.pureCinema) }
+            Button(L10n.text("Full Media")) { store.applyWorkspaceMode(.fullMedia) }
+        }
+        Button(L10n.text("Global Search")) {
+            MusicMiniWindow.showMain()
+            store.section = .search
+            Task { @MainActor in
+                try? await Task.sleep(for: TVBoxApp.searchFocusDelay)
+                MacSearchFocus.focus()
+            }
+        }
+        Button(L10n.text("Keyboard Shortcuts")) {
+            MusicMiniWindow.showMain()
+            NotificationCenter.default.post(name: .macShowShortcuts, object: nil)
+        }
+        Divider()
+        Button(L10n.text("Quit %@", MacHoldToQuit.appName)) { MacHoldToQuit.quit() }
+    }
+}
+#endif
 
 #if os(iOS)
 final class AppDelegate: NSObject, UIApplicationDelegate {

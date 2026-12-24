@@ -305,6 +305,12 @@ struct ChannelListView: View {
     @State private var playlistGuide: String?
     @State private var guide: LiveGuide?
     @State private var editingGuide = false
+    #if os(macOS)
+    /// Presents the macOS horizontal EPG timeline sheet for this playlist.
+    @State private var showsTimelineEPG = false
+    /// Presents the macOS 2×2 multi-view live wall with active audio focus and recording.
+    @State private var showsMultiView = false
+    #endif
     /// The channel the list opens on, when the channel playing now is in it (#6197).
     @State private var scrollTarget: String?
     private var waiting: Bool { channels.isEmpty && error == nil && (loading || !loaded) }
@@ -385,11 +391,29 @@ struct ChannelListView: View {
         .catalogSearchable(text: $query, prompt: L10n.text("Search channels")).screenTitle(source.name)
         .toolbar {
             ChannelResponseTimesButton()
+            #if os(macOS)
+            Button { showsTimelineEPG = true } label: { Image(systemName: "calendar.day.timeline.left") }
+                .disabled(filtered.isEmpty)
+                .help(L10n.text("EPG Timeline"))
+                .accessibilityLabel(L10n.text("EPG Timeline"))
+            Button { showsMultiView = true } label: { Image(systemName: "rectangle.grid.2x2") }
+                .disabled(filtered.isEmpty)
+                .help(L10n.text("Multi-View (2×2)"))
+                .accessibilityLabel(L10n.text("Multi-View (2×2)"))
+            #endif
             Button { editingGuide = true } label: { Image(systemName: "calendar") }.accessibilityLabel(L10n.text("Program Guide"))
             Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }.disabled(loading).accessibilityLabel(L10n.text("Refresh"))
         }
         .environment(guide)
         .modifier(GuideAddressAlert(isPresented: $editingGuide, source: source, automatic: source.guide ?? playlistGuide, saved: applyGuide))
+        #if os(macOS)
+        .sheet(isPresented: $showsTimelineEPG) {
+            LiveTimelineEPGView(title: source.name, channels: filtered, guide: guide, onPlay: watch)
+        }
+        .sheet(isPresented: $showsMultiView) {
+            LiveMultiViewSheet(channels: filtered, onOpenSingle: watch)
+        }
+        #endif
         .task(id: source.id) { if !loaded { await load() } }
         // `initial`: a list whose channels are already there when it opens takes the playing one as well.
         .onChange(of: channels.count, initial: true) { _, _ in openOnPlaying() }
