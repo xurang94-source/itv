@@ -46,6 +46,8 @@ struct SettingsCardSection<Content: View, Header: View, Footer: View>: View {
         Section {
             #if os(iOS)
             if usesGlassCards { content.listRowBackground(SettingsStyle.glassRow) } else { content }
+            #elseif os(macOS)
+            if usesGlassCards { content.listRowBackground(SettingsStyle.macGlassRow) } else { content }
             #else
             content
             #endif
@@ -58,8 +60,7 @@ struct SettingsCardSection<Content: View, Header: View, Footer: View>: View {
 }
 
 extension EnvironmentValues {
-    /// Whether the Settings page draws its groups as frosted cards (#4506). Read on every platform; only iPhone and
-    /// iPad draw it.
+    /// Whether the Settings page draws its groups as frosted glass cards (#4506). Enabled on iOS and macOS.
     @Entry var settingsGlassCards = false
 }
 
@@ -280,7 +281,37 @@ enum SettingsStyle {
     /// Row fill on the app's canvas on iPhone and iPad: in dark mode the colour theme's panel (Classic: the navy of the
     /// More tab's tiles).
     static var rowFill: Color { ColorThemes.shared.current.palette.rowFill }
+    #if os(macOS)
+    /// Frosted glass row backing for macOS 26 Settings cards, keeping per-row edges clean inside grouped forms.
+    static var macGlassRow: some View { SettingsMacGlassRow() }
+    #endif
 }
+
+#if os(macOS)
+/// Subtle frosted glass backing for grouped Settings rows on macOS, respecting Reduce Transparency.
+private struct SettingsMacGlassRow: View {
+    /// Named white veil opacities layered under frosted material for grouped Settings rows.
+    private enum GlassOpacity {
+        /// Veil opacity in dark mode.
+        static let dark: Double = 0.06
+        /// Veil opacity in light mode.
+        static let light: Double = 0.48
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        if reduceTransparency {
+            SettingsStyle.rowFill
+        } else {
+            Rectangle()
+                .fill(.white.opacity(colorScheme == .dark ? GlassOpacity.dark : GlassOpacity.light))
+                .frostedSurface(in: Rectangle())
+        }
+    }
+}
+#endif
 
 /// A custom view (the contributors' grid) as one frosted card of its own, in a single row of the list.
 struct SettingsCardContainer<Content: View>: View {
@@ -1044,6 +1075,7 @@ extension View {
             // back button says where you are), so rows never run through it (#7403).
             Group { if extra > 0 { form.contentMargins(.horizontal, extra, for: .scrollContent) } else { form } }
                 .toolbarTitleLeftOut(extra < Self.titleRoom(title))
+                .bandlessToolbar()
             #else
             if extra > 0 { form.contentMargins(.horizontal, extra, for: .scrollContent) } else { form }
             #endif
@@ -1061,8 +1093,7 @@ extension View {
         (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 15, weight: .bold)]).width + 70
     }
     #endif
-    /// Rows in the app's fill on iPhone and iPad; the Mac keeps System Settings' own.
-    /// `glass`: rows on frosted glass, as on the main Settings page over its glow and pages drawn as cards (#4506).
+    /// Rows in the app's fill on iPhone and iPad, and frosted glass cards on macOS when `glass` is enabled (#4506).
     @ViewBuilder func settingsRows(glass: Bool = false) -> some View {
         #if os(iOS)
         if glass {
@@ -1070,6 +1101,13 @@ extension View {
                 .environment(\.settingsGlassCards, true)
         } else {
             listRowBackground(SettingsStyle.rowFill)
+        }
+        #elseif os(macOS)
+        if glass {
+            listRowBackground(SettingsStyle.macGlassRow)
+                .environment(\.settingsGlassCards, true)
+        } else {
+            self
         }
         #else
         self

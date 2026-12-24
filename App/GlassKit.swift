@@ -726,9 +726,32 @@ enum Layout {
     #endif
 }
 
-/// Shared opaque surfaces keep content and controls legible in both appearances.
+/// Shared surfaces keep content and controls legible in both appearances while adopting macOS 26 Liquid Glass depth.
 struct Backdrop: View {
     @Environment(\.colorScheme) private var scheme
+    #if os(macOS)
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    /// Named tint wash opacities layered over `.ultraThinMaterial` for macOS window canvases.
+    private enum GlassOpacity {
+        /// Classic theme wash opacity in dark mode on macOS 26+.
+        static let classicDark26: Double = 0.42
+        /// Classic theme wash opacity in light mode on macOS 26+.
+        static let classicLight26: Double = 0.32
+        /// Colored theme wash opacity in dark mode on macOS 26+.
+        static let themedDark26: Double = 0.72
+        /// Colored theme wash opacity in light mode on macOS 26+.
+        static let themedLight26: Double = 0.68
+        /// Classic theme wash opacity in dark mode on macOS 15 fallback.
+        static let classicDarkLegacy: Double = 0.55
+        /// Classic theme wash opacity in light mode on macOS 15 fallback.
+        static let classicLightLegacy: Double = 0.45
+        /// Colored theme wash opacity in dark mode on macOS 15 fallback.
+        static let themedDarkLegacy: Double = 0.78
+        /// Colored theme wash opacity in light mode on macOS 15 fallback.
+        static let themedLightLegacy: Double = 0.74
+    }
+    #endif
     /// The canvas along the foot of the screen, where the tab bar sits: a one-colour theme's canvas, the end of a mixed
     /// theme's gradient.
     static var foot: Color {
@@ -740,6 +763,38 @@ struct Backdrop: View {
         // Flat canvas in the colour theme (Classic: navy / cool white); artwork supplies the rest of the colour. A
         // holiday theme scatters its ornaments over it.
         let theme = ColorThemes.shared.current
+        #if os(macOS)
+        Group {
+            if reduceTransparency {
+                ThemeCanvas(palette: theme.palette, dark: scheme == .dark)
+            } else {
+                // On macOS 26, blend a subtle tinted wash over system material so window surfaces preserve Liquid Glass depth.
+                let isClassic = theme == .classic
+                let isDark = scheme == .dark
+                let washOpacity: Double = {
+                    if #available(macOS 26, *) {
+                        return isClassic
+                            ? (isDark ? GlassOpacity.classicDark26 : GlassOpacity.classicLight26)
+                            : (isDark ? GlassOpacity.themedDark26 : GlassOpacity.themedLight26)
+                    } else {
+                        return isClassic
+                            ? (isDark ? GlassOpacity.classicDarkLegacy : GlassOpacity.classicLightLegacy)
+                            : (isDark ? GlassOpacity.themedDarkLegacy : GlassOpacity.themedLightLegacy)
+                    }
+                }()
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    ThemeCanvas(palette: theme.palette, dark: isDark).opacity(washOpacity)
+                }
+            }
+        }
+        .overlay {
+            if let festival = theme.festival, Festivals.shared.drawsOrnaments(theme) {
+                FestivalOrnaments(style: festival, dark: scheme == .dark)
+            }
+        }
+        .ignoresSafeArea()
+        #else
         ThemeCanvas(palette: theme.palette, dark: scheme == .dark)
             .overlay {
                 if let festival = theme.festival, Festivals.shared.drawsOrnaments(theme) {
@@ -747,16 +802,54 @@ struct Backdrop: View {
                 }
             }
             .ignoresSafeArea()
+        #endif
     }
 }
 
 struct Surface: View {
     @Environment(\.colorScheme) private var scheme
+    #if os(macOS)
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    /// Named theme tint opacities layered over `.ultraThinMaterial` for macOS panel surfaces.
+    private enum GlassOpacity {
+        /// Panel tint opacity in dark mode.
+        static let dark: Double = 0.45
+        /// Panel tint opacity in light mode.
+        static let light: Double = 0.55
+    }
+    #endif
     var body: some View {
         let palette = ColorThemes.shared.current.palette
-        scheme == .dark ? palette.surfaceDark : palette.surfaceLight
+        let baseColor = scheme == .dark ? palette.surfaceDark : palette.surfaceLight
+        #if os(macOS)
+        if reduceTransparency {
+            baseColor
+        } else {
+            // Layer subtle theme tint over frosted material for macOS 26 glass card legibility.
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                baseColor.opacity(scheme == .dark ? GlassOpacity.dark : GlassOpacity.light)
+            }
+        }
+        #else
+        baseColor
+        #endif
     }
 }
+
+#if os(macOS)
+extension View {
+    /// Applies a translucent window container background so the macOS window integrates with Liquid Glass chrome.
+    @ViewBuilder func macWindowGlassBackground() -> some View {
+        if #available(macOS 15, *) {
+            containerBackground(.ultraThinMaterial, for: .window)
+        } else {
+            self
+        }
+    }
+}
+#endif
 
 extension View {
     /// Fills the screen first: applied to a bare `ContentUnavailableView` the backdrop would
@@ -2645,6 +2738,14 @@ extension View {
 }
 
 #if os(macOS)
+/// Exposes focusing the key window's toolbar search field for menu shortcuts such as Global Search (⇧⌘F).
+@MainActor enum MacSearchFocus {
+    /// Moves keyboard focus to the first `NSSearchToolbarItem` in the current key window.
+    static func focus() {
+        SearchFieldWidthAnchor.focusField()
+    }
+}
+
 /// The constraint `searchFieldWidth` puts on the window's search field, and when to put it there.
 private struct SearchFieldWidthAnchor: NSViewRepresentable {
     let width: CGFloat

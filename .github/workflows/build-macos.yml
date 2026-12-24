@@ -1,0 +1,149 @@
+# Build and package TVBox-macOS.app (Yingxia) into an installable DMG on GitHub Actions (macOS 26 / Apple Silicon).
+name: Build macOS App
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['main']
+    paths:
+      - 'App/**'
+      - 'Sources/**'
+      - 'Config/**'
+      - 'project.yml'
+      - 'Package.swift'
+      - '.github/workflows/build-macos.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package-macos:
+    name: Package macOS DMG (arm64)
+    runs-on: macos-26
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode with macOS 26 SDK
+        run: |
+          set -euo pipefail
+          # Prefer the highest installed Xcode bundle that ships the macOS 26 SDK.
+          LATEST_XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcrun --show-sdk-version --sdk macosx
+
+      - name: Set up Java 21 and Maven
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Set up uv for Python host
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install build tools (xcodegen, cmake)
+        run: |
+          set -euo pipefail
+          brew install xcodegen cmake
+
+      - name: Cache native framework builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/tvbox-ffmpeg
+            ~/Library/Caches/tvbox-libass
+            ~/Library/Caches/tvbox-sherpa-onnx
+            ~/Library/Caches/tvbox-mpv
+            ~/Library/Caches/tvbox-node
+          key: macos-26-native-${{ hashFiles('Scripts/build-apple-ffmpeg.sh', 'Scripts/build-apple-libass.sh', 'Scripts/build-apple-sherpa-onnx.sh', 'Scripts/build-apple-mpv.sh', 'Scripts/build-script-host.sh') }}
+          restore-keys: |
+            macos-26-native-
+
+      - name: Build bundled plugin hosts
+        run: |
+          set -euo pipefail
+          Scripts/build-java-host.sh
+          Scripts/build-script-host.sh
+          Scripts/build-python-host.sh
+
+      - name: Build native Apple frameworks
+        env:
+          MPV_SLICES: macos-arm64
+          AETHER: '0'
+        run: |
+          set -euo pipefail
+          Scripts/build-apple-ffmpeg.sh
+          Scripts/build-apple-libass.sh
+          Scripts/build-apple-sherpa-onnx.sh
+          Scripts/build-apple-mpv.sh
+          Scripts/build-apple-aether.sh
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          xcodegen generate
+
+      - name: Build TVBox-macOS (Release, arm64)
+        env:
+          AETHER: '0'
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project TVBox.xcodeproj \
+            -scheme TVBox-macOS \
+            -configuration Release \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build/DerivedData-mac-ci \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGN_IDENTITY=- \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" \
+            AETHER=0 \
+            build
+
+      - name: Ad-hoc sign and create DMG
+        run: |
+          set -euo pipefail
+          APP_SRC="build/DerivedData-mac-ci/Build/Products/Release/TVBox-macOS.app"
+          test -d "$APP_SRC"
+          # Ad-hoc sign so Apple Silicon macOS can launch the bundled app after user approval.
+          codesign --force --deep --sign - "$APP_SRC"
+
+          STAGE_DIR="build/dmg-stage"
+          OUT_DIR="build/dist"
+          rm -rf "$STAGE_DIR" "$OUT_DIR"
+          mkdir -p "$STAGE_DIR" "$OUT_DIR"
+          cp -R "$APP_SRC" "$STAGE_DIR/Yingxia.app"
+          ln -s /Applications "$STAGE_DIR/Applications"
+
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP_SRC/Contents/Info.plist" 2>/dev/null || echo 'dev')"
+          DMG_PATH="$OUT_DIR/Yingxia-${VERSION}-macos-arm64.dmg"
+          hdiutil create \
+            -volname "Yingxia" \
+            -srcfolder "$STAGE_DIR" \
+            -ov \
+            -format UDZO \
+            "$DMG_PATH"
+          shasum -a 256 "$DMG_PATH" > "$OUT_DIR/SHA256SUMS.txt"
+          ls -lh "$OUT_DIR"
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yingxia-macos-arm64-dmg
+          path: build/dist/*
+          retention-days: 14

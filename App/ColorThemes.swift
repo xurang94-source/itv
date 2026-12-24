@@ -505,31 +505,62 @@ extension ColorThemes {
 }
 
 #if os(macOS)
-/// Under a Mac sidebar: the theme's panel colour (a mixed theme's sidebar colours), or nothing in Classic (the system's sidebar).
+/// Under a Mac sidebar: the theme's panel colour (a mixed theme's sidebar colours) blended over system glass,
+/// or nothing in Classic so macOS 26 renders native Liquid Glass sidebar vibrancy.
 struct ThemedSidebarFill: View {
+    /// Named sidebar tint opacities preserving macOS 26 Liquid Glass vibrancy.
+    private enum GlassOpacity {
+        /// Opaque fill when Reduce Transparency is enabled.
+        static let opaque: Double = 1
+        /// Translucent sidebar tint in dark mode.
+        static let dark: Double = 0.52
+        /// Translucent sidebar tint in light mode.
+        static let light: Double = 0.46
+    }
+
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var body: some View {
         if ColorThemes.shared.tintsChrome {
             let palette = ColorThemes.shared.current.palette
+            // Keep theme tint translucent unless Reduce Transparency is active, preserving macOS 26 sidebar glass.
+            let tintOpacity: Double = reduceTransparency ? GlassOpacity.opaque : (scheme == .dark ? GlassOpacity.dark : GlassOpacity.light)
             if let regions = palette.regions {
                 LinearGradient(colors: scheme == .dark ? regions.sidebarDark : regions.sidebarLight, startPoint: .top, endPoint: .bottom)
+                    .opacity(tintOpacity)
                     .ignoresSafeArea()
             } else {
-                palette.panel.ignoresSafeArea()
+                palette.panel
+                    .opacity(tintOpacity)
+                    .ignoresSafeArea()
             }
         }
     }
 }
 
-/// A mixed theme's title bar: a band of its colour under the window toolbar, over the page, as an editor theme colours
+/// A mixed theme's title bar: a glass-tinted band under the window toolbar, over the page, as an editor theme colours
 /// its title bar. Nothing in other themes. It takes no clicks and goes when the toolbar does (no top safe area).
 struct ThemedTitleBand: View {
+    /// Translucent title bar wash opacity over `.ultraThinMaterial`.
+    private static let glassTintOpacity: Double = 0.68
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var body: some View {
         if let color = ColorThemes.shared.current.palette.regions?.titleBar {
             GeometryReader { proxy in
-                color.frame(height: proxy.safeAreaInsets.top)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .ignoresSafeArea(edges: .top)
+                Group {
+                    if reduceTransparency {
+                        color
+                    } else {
+                        ZStack {
+                            Rectangle().fill(.ultraThinMaterial)
+                            color.opacity(Self.glassTintOpacity)
+                        }
+                    }
+                }
+                .frame(height: proxy.safeAreaInsets.top)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea(edges: .top)
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -537,10 +568,13 @@ struct ThemedTitleBand: View {
     }
 }
 
-/// A Mac Settings form on the theme's canvas, up under the title bar; Classic keeps the system's background.
+/// A Mac Settings form on the glass-tinted theme canvas, up under the title bar.
 struct ThemedFormBackground: ViewModifier {
     func body(content: Content) -> some View {
         if ColorThemes.shared.tintsChrome {
+            content.scrollContentBackground(.hidden).background { Backdrop() }
+        } else if #available(macOS 26, *) {
+            // Allow Classic theme Settings pages to share the macOS 26 translucent glass canvas.
             content.scrollContentBackground(.hidden).background { Backdrop() }
         } else {
             content

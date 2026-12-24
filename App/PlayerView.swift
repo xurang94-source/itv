@@ -3059,6 +3059,21 @@ enum MacPlayerWindowSize: String, CaseIterable, Sendable {
     }
     #endif
 
+    /// Standard quick-skip step in seconds for `j`/`l` playback shortcuts.
+    private static let quickSkipSeconds: Double = 10
+
+    /// Steps playback speed up or down along `PlaybackSpeed.menuSpeeds()` for non-live media.
+    private func stepPlaybackSpeed(by delta: Int) {
+        guard let session, !session.isLive else { return }
+        let speeds = PlaybackSpeed.menuSpeeds()
+        guard !speeds.isEmpty else { return }
+        let current = session.chosenSpeed
+        // Locate the closest menu speed index so stepping works smoothly even if a fine speed was set previously.
+        let closestIndex = speeds.enumerated().min { abs($0.element - current) < abs($1.element - current) }?.offset ?? 0
+        let nextIndex = min(max(0, closestIndex + delta), speeds.count - 1)
+        session.setSpeed(speeds[nextIndex])
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Preserve system commands and text/slider editing inside native controls.
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
@@ -3077,6 +3092,11 @@ enum MacPlayerWindowSize: String, CaseIterable, Sendable {
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "f": toggleFullScreen(nil)
             case "m": session?.player.isMuted.toggle()
+            case "j": session?.skip(-Self.quickSkipSeconds)
+            case "l": session?.skip(Self.quickSkipSeconds)
+            case "[": stepPlaybackSpeed(by: -1)
+            case "]": stepPlaybackSpeed(by: 1)
+            case "0": if let session, !session.isLive { session.setSpeed(PlaybackSpeed.standard) }
             default: return super.performKeyEquivalent(with: event)
             }
         }

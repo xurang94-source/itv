@@ -146,6 +146,8 @@ struct RootView: View {
     @State private var columns: NavigationSplitViewVisibility = .all
     /// What the viewer had before the reader folded the sidebar away.
     @State private var columnsBefore: NavigationSplitViewVisibility = .all
+    /// Controls presentation of the macOS keyboard shortcuts cheatsheet (⌘/).
+    @State private var showsShortcuts = false
     #endif
     #endif
     private var tabs: [AppSection] {
@@ -245,6 +247,22 @@ struct RootView: View {
             }
             .background { NowPlayingWindowChrome(active: hidesToolbar, store: store) }
             .background { MusicMiniPlayerTrigger() }
+            .onReceive(NotificationCenter.default.publisher(for: .macNavigateBack)) { _ in
+                if store.playing == nil && !(store.music.presentsPlayer && store.music.track != nil) {
+                    swipeBack()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .macToggleSidebar)) { _ in
+                withAnimation(.smooth(duration: 0.25)) {
+                    columns = columns == .detailOnly ? .all : .detailOnly
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .macShowShortcuts)) { _ in
+                showsShortcuts.toggle()
+            }
+            .sheet(isPresented: $showsShortcuts) {
+                MacShortcutsSheet()
+            }
             .onChange(of: store.music.presentsPlayer && store.music.track != nil) { _, show in
                 // Hiding the toolbar moves the page under it. The player slides up over the window
                 // first and the toolbar goes once it is covered; closing brings the toolbar back
@@ -919,25 +937,27 @@ private struct MacSidebar: View {
         let ordered = groups.flatMap(\.items)
         let decor = ColorThemes.shared.current.palette.regions?.decor
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                ForEach(groups, id: \.title) { group in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(group.title)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(decor == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Brand.accent.opacity(0.85)))
-                            .padding(.horizontal, 10).padding(.bottom, 4)
-                            .accessibilityAddTraits(.isHeader)
-                        ForEach(group.items) { item in
-                            // Incognito is a switch in the list, never the page on screen (#3021).
-                            let toggles = item == .incognito
-                            SidebarRow(section: item, selected: !toggles && store.section == item,
-                                       switchedOn: toggles ? Incognito.shared.isOn : nil,
-                                       decor: decor.map { $0[(ordered.firstIndex(of: item) ?? 0) % $0.count] },
-                                       badge: item.showsUpdateBadge && !updates.available.isEmpty,
-                                       shortcut: (ordered.firstIndex(of: item).map { $0 + 1 }).flatMap { $0 < 10 ? Character(String($0)) : nil }) {
-                                if toggles { Incognito.shared.toggle() }
-                                else if store.section == item { reselect() }
-                                else { store.section = item }
+            GlassGroup(spacing: 6) {
+                VStack(alignment: .leading, spacing: 20) {
+                    ForEach(groups, id: \.title) { group in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(group.title)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(decor == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Brand.accent.opacity(0.85)))
+                                .padding(.horizontal, 10).padding(.bottom, 4)
+                                .accessibilityAddTraits(.isHeader)
+                            ForEach(group.items) { item in
+                                // Incognito is a switch in the list, never the page on screen (#3021).
+                                let toggles = item == .incognito
+                                SidebarRow(section: item, selected: !toggles && store.section == item,
+                                           switchedOn: toggles ? Incognito.shared.isOn : nil,
+                                           decor: decor.map { $0[(ordered.firstIndex(of: item) ?? 0) % $0.count] },
+                                           badge: item.showsUpdateBadge && !updates.available.isEmpty,
+                                           shortcut: (ordered.firstIndex(of: item).map { $0 + 1 }).flatMap { $0 < 10 ? Character(String($0)) : nil }) {
+                                    if toggles { Incognito.shared.toggle() }
+                                    else if store.section == item { reselect() }
+                                    else { store.section = item }
+                                }
                             }
                         }
                     }
@@ -967,6 +987,9 @@ private struct SidebarRow: View {
     var body: some View {
         // Classic keeps the neutral rows; another theme draws the icons and the selection in its highlight.
         let themed = ColorThemes.shared.tintsChrome
+        let selectedGlass = themed
+            ? GlassStyle.regular.tint(Brand.accent.opacity(0.28)).interactive()
+            : GlassStyle.regular.tint(Color.primary.opacity(0.10)).interactive()
         Button(action: action) {
             HStack(spacing: 10) {
                 SidebarIcon(section: section, hovering: hovering)
@@ -979,6 +1002,12 @@ private struct SidebarRow: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if badge { NewBadge() }
+                if let shortcut, hovering, switchedOn == nil {
+                    Text("⌘\(String(shortcut))")
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .foregroundStyle(.tertiary)
+                        .transition(.opacity)
+                }
                 if let switchedOn {
                     // The row is the button; the switch only shows the state. Its tint keeps the on/off difference
                     // readable on a dark sidebar, as in iOS Settings (#4109).
@@ -987,18 +1016,21 @@ private struct SidebarRow: View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .padding(.horizontal, 10)
-            .frame(height: 32)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
             .background {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(themed ? Brand.accent.opacity(selected ? 0.2 : (hovering ? 0.08 : 0))
-                                 : Color.primary.opacity(selected ? 0.11 : (hovering ? 0.05 : 0)))
+                if !selected && hovering {
+                    Capsule()
+                        .fill(themed ? Brand.accent.opacity(0.10) : Color.primary.opacity(0.06))
+                }
             }
-            .contentShape(Rectangle())
+            .glassSurface(selected ? selectedGlass : .identity, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .animation(.smooth(duration: 0.15), value: hovering)
+        .animation(.smooth(duration: 0.16), value: hovering)
+        .animation(.smooth(duration: 0.2), value: selected)
         .keyboardShortcut(shortcut.map { KeyboardShortcut(KeyEquivalent($0), modifiers: .command) })
         .accessibilityAddTraits(selected ? [.isSelected] : [])
         .accessibilityValue(switchedOn.map { L10n.text($0 ? "On" : "Off") } ?? "")
@@ -1165,17 +1197,148 @@ struct SidebarStatus: View {
         if let version {
             // A mixed theme draws it as an editor's status bar, in a strip of its own colour.
             let regions = ColorThemes.shared.current.palette.regions
-            Text(version)
-                .font(.caption).monospacedDigit().lineLimit(1)
-                .foregroundStyle(regions.map { AnyShapeStyle($0.onStatus) } ?? AnyShapeStyle(.tertiary))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20).frame(height: 40)
-                .background { regions?.status }
-                .overlay(alignment: .top) { if regions == nil { Divider().padding(.horizontal, 12) } }
-                .selectable()
+            HStack(spacing: 8) {
+                Text(version)
+                    .font(.caption).monospacedDigit().lineLimit(1)
+                    .foregroundStyle(regions.map { AnyShapeStyle($0.onStatus) } ?? AnyShapeStyle(.tertiary))
+                    .selectable()
+                Spacer(minLength: 0)
+                #if os(macOS)
+                Button {
+                    NotificationCenter.default.post(name: .macShowShortcuts, object: nil)
+                } label: {
+                    Text("⌘/")
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(regions.map { AnyShapeStyle($0.onStatus.opacity(0.85)) } ?? AnyShapeStyle(.secondary))
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .glassSurface(regions == nil ? .regular.interactive() : .identity, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(L10n.text("Keyboard Shortcuts"))
+                .accessibilityLabel(L10n.text("Keyboard Shortcuts"))
+                #endif
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16).frame(height: 40)
+            .background { regions?.status.opacity(0.88) }
+            .overlay(alignment: .top) {
+                if regions == nil {
+                    #if os(macOS)
+                    if #unavailable(macOS 26) {
+                        Divider().padding(.horizontal, 12)
+                    }
+                    #else
+                    Divider().padding(.horizontal, 12)
+                    #endif
+                }
+            }
         }
     }
 }
+
+#if os(macOS)
+extension Notification.Name {
+    /// Pops the top route from the active macOS detail navigation stack (⌘[).
+    static let macNavigateBack = Notification.Name("yingxia.mac.navigateBack")
+    /// Toggles the macOS NavigationSplitView sidebar column (⌥⌘S).
+    static let macToggleSidebar = Notification.Name("yingxia.mac.toggleSidebar")
+    /// Shows or hides the macOS Liquid Glass keyboard shortcuts sheet (⌘/).
+    static let macShowShortcuts = Notification.Name("yingxia.mac.showShortcuts")
+}
+
+/// Liquid Glass keyboard shortcuts overview sheet for macOS (⌘/).
+private struct MacShortcutsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    /// A grouped list of macOS keyboard shortcuts displayed in the overview sheet.
+    private struct GroupItem: Identifiable {
+        let id: String
+        let title: String
+        let items: [(key: String, label: String)]
+    }
+
+    private var groups: [GroupItem] {
+        [
+            GroupItem(id: "nav", title: L10n.text("Navigation"), items: [
+                ("⌘1 – ⌘9", L10n.text("Switch Sidebar Section")),
+                ("⌘[", L10n.text("Back")),
+                ("⌥⌘S", L10n.text("Toggle Sidebar")),
+                ("⌘F", L10n.text("Search Current Page")),
+                ("⇧⌘F", L10n.text("Global Search")),
+                ("⇧⌘I", L10n.text("Incognito")),
+                ("⌘,", L10n.text("Settings")),
+                ("⌘O", L10n.text("Open File…")),
+                ("⌘/", L10n.text("Keyboard Shortcuts")),
+            ]),
+            GroupItem(id: "video", title: L10n.text("Video Player"), items: [
+                ("Space", L10n.text("Play / Pause")),
+                ("← / →", L10n.text("Skip 10s (Hold → to Boost)")),
+                ("⇧← / ⇧→", L10n.text("Skip 60s")),
+                ("J / L", L10n.text("Back / Forward 10s")),
+                ("↑ / ↓", L10n.text("Volume Up / Down")),
+                ("[ / ]", L10n.text("Decrease / Increase Speed")),
+                ("0", L10n.text("Reset Playback Speed (1×)")),
+                ("F / Esc", L10n.text("Toggle / Exit Full Screen")),
+                ("M", L10n.text("Mute")),
+            ]),
+            GroupItem(id: "music", title: L10n.text("Music & Window"), items: [
+                ("Space", L10n.text("Play / Pause")),
+                ("⌘← / ⌘→", L10n.text("Previous / Next Song")),
+                ("⌘↑ / ⌘↓", L10n.text("Volume Up / Down")),
+                ("⌘L", L10n.text("Go to Current Song")),
+                ("⇧⌘M", L10n.text("Mini Player")),
+                ("⇧⌘A", L10n.text("Assistant")),
+            ]),
+        ]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Label(L10n.text("Keyboard Shortcuts"), systemImage: "keyboard")
+                    .font(.title3.weight(.semibold))
+                Spacer()
+                Button(L10n.text("Done")) { dismiss() }
+                    .controlButton()
+                    .keyboardShortcut(.cancelAction)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(groups) { group in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(group.title)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+                            VStack(spacing: 6) {
+                                ForEach(Array(group.items.enumerated()), id: \.offset) { _, entry in
+                                    HStack {
+                                        Text(entry.label)
+                                            .font(.callout)
+                                        Spacer(minLength: 16)
+                                        Text(entry.key)
+                                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 8).padding(.vertical, 3)
+                                            .glassSurface(.regular, in: Capsule())
+                                    }
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                }
+                            }
+                            .padding(.vertical, 6)
+                            .contentPanel(cornerRadius: 16)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(22)
+        .frame(width: 480, height: 520)
+        .glassSurface(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .presentationBackground(.clear)
+    }
+}
+#endif
 
 /// A pushed page carried as a navigation-path value. View-destination `NavigationLink`s are not
 /// recorded in a stack's path, so they survive clearing it; inside NavigationSplitView that left a

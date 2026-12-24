@@ -2,6 +2,10 @@ import SwiftUI
 import TVCore
 
 @main struct TVBoxApp: App {
+    #if os(macOS)
+    /// Delay before focusing the toolbar search field after switching to Global Search (⇧⌘F).
+    private static let searchFocusDelay: Duration = .milliseconds(80)
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @State private var store = Store.shared
@@ -275,6 +279,7 @@ import TVCore
                 #endif
                 #if os(macOS)
                 .frame(minWidth: 920, minHeight: 640)
+                .macWindowGlassBackground()
                 #endif
                 // Outside every modifier above, so the import and Douyin sheets get them too: on RootView alone, a
                 // yingxia://import link stopped the app ("No Observable object of type Store found", TestFlight 49-51).
@@ -289,6 +294,11 @@ import TVCore
                         .disabled(updates.checking)
                 }
             }
+            // Standard macOS Settings shortcut (⌘,) jumps directly to the Settings section.
+            CommandGroup(replacing: .appSettings) {
+                Button(L10n.text("Settings")) { store.section = .settings }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
             // File › Open File… plays a video or song from this Mac (#2755).
             CommandGroup(after: .newItem) {
                 Button(L10n.text("Open File…")) {
@@ -300,6 +310,37 @@ import TVCore
                 }
                 .keyboardShortcut("o")
             }
+            // View › Toggle Sidebar shortcut (⌥⌘S) alongside system sidebar controls.
+            CommandGroup(after: .sidebar) {
+                Button(L10n.text("Toggle Sidebar")) {
+                    NotificationCenter.default.post(name: .macToggleSidebar, object: nil)
+                }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+            }
+            // Go menu for macOS navigation, Global Search (⇧⌘F), Back (⌘[), and Incognito (⇧⌘I).
+            CommandMenu(L10n.text("Go")) {
+                Button(L10n.text("Back")) {
+                    NotificationCenter.default.post(name: .macNavigateBack, object: nil)
+                }
+                .keyboardShortcut("[", modifiers: .command)
+                Divider()
+                Button(L10n.text("Global Search")) {
+                    store.section = .search
+                    Task { @MainActor in
+                        try? await Task.sleep(for: Self.searchFocusDelay)
+                        MacSearchFocus.focus()
+                    }
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                Button(L10n.text("Incognito")) { Incognito.shared.toggle() }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
+                Divider()
+                ForEach([AppSection.home, .discover, .live, .music, .favorites, .history, .downloads], id: \.self) { section in
+                    if !store.hiddenSections.contains(section) {
+                        Button(section.title) { store.section = section }
+                    }
+                }
+            }
             // Window › Floating Lyrics (#5169), beside the Mini Player; also in Music Settings and the song's menu.
             CommandGroup(before: .windowList) {
                 MusicFloatingLyricsMenuItems()
@@ -307,6 +348,13 @@ import TVCore
             }
             // Playback, as Apple Music's Controls menu (#6115): the song playing, from anywhere in the app.
             CommandMenu(L10n.text("Playback")) { MacPlaybackMenu(store: store) }
+            // Help › Keyboard Shortcuts (⌘/) opens the Liquid Glass shortcut reference sheet.
+            CommandGroup(after: .help) {
+                Button(L10n.text("Keyboard Shortcuts")) {
+                    NotificationCenter.default.post(name: .macShowShortcuts, object: nil)
+                }
+                .keyboardShortcut("/", modifiers: .command)
+            }
             // ⌘Q held for a moment, with Hold ⌘Q to Quit on (#6078).
             CommandGroup(replacing: .appTermination) {
                 Button(L10n.text("Quit %@", MacHoldToQuit.appName)) { MacHoldToQuit.quit() }
